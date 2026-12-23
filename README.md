@@ -1,12 +1,47 @@
-# SmartFactory-IoT
+# SmartFactory IoT
 
-**Système de surveillance industrielle pour l'usine connectée** — Mini-projet nº 13, module Bases de données SQL et NoSQL. Bachelor Big Data, EST Fkih Ben Salah, année universitaire 2026–2027.
+Industrial telemetry monitoring and real-time analytics using Kafka, Redis Streams and MongoDB. This educational prototype simulates connected machines and provides an eight-page French-language dashboard for monitoring equipment, production and incidents.
 
-SmartFactory-IoT simule un parc industriel et permet de suivre les mesures, les incidents et les performances depuis une interface web en français.
+Developed as a Big Data bachelor's coursework project at EST Fkih Ben Salah for the SQL and NoSQL Databases module.
 
-## Démarrage sous Windows
+![Industrial monitoring dashboard showing simulated factory data](assets/dashboard.png)
 
-Prérequis : Docker Desktop démarré en mode conteneurs Linux, Docker Compose et un terminal PowerShell ouvert à la racine du projet.
+## Features
+
+- Simulated telemetry from configurable machines, including temperature, vibration, speed and production.
+- Kafka event ingestion, idempotent processing, invalid-message diagnostics and Redis Streams.
+- Windowed aggregation in MongoDB, real-time measurements and historical analytics.
+- Incident correlation, configurable thresholds and experimental Isolation Forest anomaly detection.
+- Equipment, worker and part catalog management, scenario controls and pipeline observability.
+
+## Architecture
+
+```mermaid
+flowchart LR
+    P[Python simulator] --> K[Apache Kafka]
+    K --> C[Python consumer]
+    C --> R[Redis Streams]
+    R --> A[Windowed aggregation]
+    A --> M[(MongoDB)]
+    R --> API[FastAPI]
+    M --> API
+    API --> UI[React dashboard]
+```
+
+| Layer | Technologies |
+| --- | --- |
+| Ingestion and processing | Python, Apache Kafka, Redis Streams |
+| Historical storage | MongoDB |
+| API | FastAPI, Pydantic, Swagger UI |
+| Frontend | React, TypeScript, Vite, Nginx |
+| Machine learning | scikit-learn, Isolation Forest |
+| Infrastructure | Docker Compose |
+
+## Getting started
+
+Requirements: Docker Desktop running Linux containers, Docker Compose, and PowerShell on Windows. The repository provides pinned Python dependencies in `requirements.txt` and locked frontend dependencies in `frontend/package-lock.json`.
+
+From the repository root:
 
 ```powershell
 if (!(Test-Path .env)) { Copy-Item .env.example .env }
@@ -14,95 +49,55 @@ docker compose up -d --build --wait
 docker compose ps
 ```
 
-Une première construction télécharge les images et les dépendances. Les données de démonstration sont initialisées automatiquement. Attendre quelques cycles pour voir les premiers graphiques.
-
-| Service | Accès local |
-|---|---|
-| Dashboard React | http://localhost:5173 |
-| API Swagger | http://localhost:8000/docs |
-| Santé des services | http://localhost:8000/api/health |
+| Service | Local address |
+| --- | --- |
+| Dashboard | http://localhost:5173 |
+| Swagger API documentation | http://localhost:8000/docs |
+| Health endpoint | http://localhost:8000/api/health |
 | Kafka | localhost:9092 |
 | Redis | localhost:16379 |
 | MongoDB | localhost:27017 |
 
-Le port Redis hôte 16379 a été choisi car 6379 est déjà occupé sur l'ordinateur de développement. Dans les conteneurs, Redis reste sur redis:6379.
+The first build downloads dependencies. Wait for several simulation cycles. Data is generated automatically. The default configuration uses 12 machines, a two-second sampling interval and 60-second UTC aggregation windows. Configuration is available in `.env.example`.
 
-## Arrêt et reprise
+Redis uses host port 16379 to avoid conflicts with port 6379. All infrastructure ports are bound to localhost. Named Docker volumes preserve Kafka, Redis and MongoDB data between restarts.
+
+The environment variables `MACHINE_COUNT`, `SENSOR_INTERVAL_SECONDS`, `WINDOW_SECONDS`, `SCENARIO`, `REDIS_RETENTION_SECONDS` and `REDIS_MAX_STREAM_LENGTH` control the simulation and data retention. Increase `MACHINE_COUNT` to add catalog machines. Use the equipment management interface to deactivate machines when reducing the active fleet. Run `docker compose up -d` after changing the configuration.
+
+To pause and resume the environment:
 
 ```powershell
 docker compose stop
 docker compose start
 ```
 
-Pour retirer les conteneurs du projet et libérer les ports tout en conservant les volumes :
+To remove project containers while retaining their data volumes, run `docker compose down`.
 
-```powershell
-docker compose down
-```
+## Demonstration and validation
 
-Les volumes nommés Kafka, Redis et MongoDB conservent les données après un redémarrage. Ne pas ajouter `-v` si l'historique doit être conservé.
-
-## Architecture
-
-```mermaid
-flowchart LR
-  P[Simulateur Python] --> K[Kafka]
-  K --> C[Consumer Python]
-  C --> R[Redis Streams]
-  R --> A[Agrégateur Python]
-  A --> M[MongoDB]
-  R --> API[FastAPI]
-  M --> API
-  API --> U[React / TypeScript]
-```
-
-**Toutes les données sont simulées.** Les machines, les ouvriers et les pièces forment un catalogue MongoDB. Redis conserve les dernières valeurs et les événements récents. Kafka découple les producteurs des consommateurs. L'agrégation utilise des fenêtres UTC de 60 secondes par défaut.
-
-## Paramétrage et scénarios
-
-Modifier `.env` puis relancer `docker compose up -d`. Les valeurs `MACHINE_COUNT` (12 par défaut), `SENSOR_INTERVAL_SECONDS` (2), `WINDOW_SECONDS` (60), `SCENARIO` (auto), `REDIS_RETENTION_SECONDS` (3600) et `REDIS_MAX_STREAM_LENGTH` (200000) sont configurables. Augmenter MACHINE_COUNT ajoute des machines de démonstration au catalogue. Désactiver ou supprimer les machines existantes via la gestion du parc pour diminuer leur nombre actif.
-
-Déclencher une anomalie spécifique pendant trois cycles :
+Use the real-time dashboard's simulation controls, or trigger a scenario from the CLI:
 
 ```powershell
 docker compose exec producer python -m producer.main --scenario overheat --cycles 3 --machine M-0001
 docker compose exec producer python -m producer.main --scenario recovery --cycles 3 --machine M-0001
+docker compose exec backend python -m tests.test_pipeline
+docker compose exec backend python -m scripts.benchmark --counts 50 200 500
 ```
 
-Scénarios disponibles : `normal`, `overheat`, `vibration`, `slowdown`, `stop`, `recovery`, `auto` (cycle varié). Le producteur de fond continue en parallèle. Le journal d'alertes conserve les incidents, même après récupération.
+Available scenarios include `normal`, `overheat`, `vibration`, `slowdown`, `stop`, `recovery` and `auto`. From the dashboard, select a machine, scenario and duration in **Temps réel → Pilotage de la simulation**. The background producer reads the temporary command and publishes telemetry to Kafka. Incident history remains available after recovery.
 
-Pour une démonstration interactive, ouvrir **Temps réel → Pilotage de la simulation**, choisir une machine, un scénario et une durée, puis cliquer sur Déclencher. Le producteur de fond lit la commande temporaire et publie les mesures sur Kafka. Le retour à la normale peut être déclenché avec le même panneau ; à l'expiration, le scénario par défaut reprend.
+### Isolation Forest
 
-## Fonctionnalités
-
-- Dashboard général, surveillance des mesures en temps réel, graphiques et état des machines.
-- CRUD des machines, ouvriers et pièces, affectations et seuils d'alerte.
-- Historique des agrégats, statistiques et comparaison des performances.
-- Alertes par seuil regroupées en incidents (occurrences, première et dernière détection, résolution manuelle ou retour à la normale).
-- Supervision des services, débit moyen récent, latence, backlog et heartbeats.
-- Isolation Forest expérimental, score par mesure et comparaison aux seuils sur un jeu simulé.
-
-## Expérimentation Isolation Forest
-
-Le modèle est entraîné au premier démarrage du consommateur dans le volume `ml_data` et chargé lors des redémarrages. Il peut être désactivé en mettant `ML_ENABLED=false` dans `.env`, puis en relançant Compose. Les alertes par seuil continuent de fonctionner.
+The model is trained when the consumer first starts, stored in the `ml_data` volume and loaded on restart. Set `ML_ENABLED=false` in `.env` to disable experimental inference while retaining threshold-based alerting. To reproduce training and reload the model:
 
 ```powershell
 docker compose exec consumer python -m machine_learning.train
 docker compose restart consumer
 ```
 
-Cette commande entraîne et sauvegarde le modèle, affiche les résultats d'évaluation et le redémarrage recharge le modèle. Le dashboard temps réel affiche le score, l'historique compare le nombre de détections sur les mêmes mesures, et la supervision présente la matrice de confusion synthétique.
+The dashboard displays inference scores, compares threshold and ML detections, and reports the synthetic evaluation's confusion matrix.
 
-Voir le [protocole ML](machine_learning/README.md).
-
-## Validation
-
-```powershell
-docker compose exec backend python -m tests.test_pipeline
-docker compose exec backend python -m scripts.benchmark --counts 50 200 500
-```
-
-Pour le test navigateur automatisé sur Windows avec Microsoft Edge :
+The browser test requires Node.js and Microsoft Edge:
 
 ```powershell
 cd frontend
@@ -111,14 +106,30 @@ node tests/browser.mjs
 cd ..
 ```
 
-Le test navigateur prend de véritables captures dans `captures/`. Il vérifie les huit pages à 100 % sur plusieurs largeurs, le pilotage des scénarios à travers le pipeline, l'actualisation des mesures et le CRUD ouvrier.
+## Recorded results
 
-## Documentation académique
+The project's December 23, 2026 audit recorded these results in a single-machine simulation environment.
 
-- [Plan de projet](documentation/PLAN_PROJET.md)
-- [Architecture et modélisation](documentation/ARCHITECTURE.md)
-- [Résultats des tests](documentation/RESULTATS_TESTS.md)
-- [Guide des captures](documentation/GUIDE_CAPTURES.md)
-- [Audit final et mesures de contrôle](documentation/AUDIT_FINAL.md)
+| Metric | Recorded result |
+| --- | ---: |
+| Accepted Redis events and aggregated MongoDB measurements | 29,431 each |
+| Redis–MongoDB count difference | 0 |
+| Normal simulation throughput | 6.00 events/s |
+| Isolation Forest precision | 97.91% |
+| Isolation Forest recall | 70.25% |
+| Isolation Forest F1 | 0.818 |
 
-Ce prototype est prévu pour une démonstration locale. Les ports Docker sont exposés uniquement sur localhost et les données ne représentent aucun équipement réel.
+The integration test covered duplicate handling, malformed input, alert correlation, recovery and persistence. The browser test covered the eight pages, scenario controls and responsive layout. See the existing reports for the full benchmark methodology and synthetic-model evaluation.
+
+![Kafka, Redis and MongoDB pipeline monitoring](assets/pipeline.png)
+
+## Further documentation
+
+- [Project plan](documentation/PLAN_PROJET.md)
+- [Architecture and modeling](documentation/ARCHITECTURE.md)
+- [Recorded tests](documentation/RESULTATS_TESTS.md)
+- [Final audit](documentation/AUDIT_FINAL.md)
+- [Screenshot guide](documentation/GUIDE_CAPTURES.md)
+- [ML protocol](machine_learning/README.md)
+
+All telemetry and equipment records are simulated. The anomaly-detection experiment has been evaluated on synthetic data and requires further evaluation before use on real equipment.
