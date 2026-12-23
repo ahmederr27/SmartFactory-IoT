@@ -12,8 +12,9 @@ from fastapi.responses import JSONResponse
 from pymongo.errors import DuplicateKeyError, PyMongoError
 from redis.exceptions import RedisError
 from common.config import KAFKA, STREAM, GROUP, INTERVAL, db, redis, utcnow
-from common.models import Machine, Worker, Part
+from common.models import Machine, Worker, Part, SimulationCommand
 from database.seed import seed
+from backend.pipeline_metrics import kafka_snapshot, redis_snapshot, mongo_snapshot
 
 @asynccontextmanager
 async def lifespan(app):
@@ -143,16 +144,30 @@ def live(machine_id: str | None = None):
     pipeline = redis.pipeline(transaction=False)
     for item in items:
         pipeline.hgetall(f"factory:latest:{item['_id']}")
+        pipeline.get(f"factory:simulation:{item['_id']}")
     values = pipeline.execute()
     result = []
-    for item, value in zip(items, values):
+    for index, item in enumerate(items):
+        value, override = values[index*2:index*2+2]
         event = json.loads(value["event"]) if value else None
         alerts = json.loads(value["alerts"]) if value else []
         stale = event is None or (utcnow()-datetime.fromisoformat(event["timestamp"])).total_seconds() > max(10, INTERVAL*5)
         state = "inactive" if not item["active"] else "offline" if stale else "stopped" if event["status"] == "stopped" else "alert" if alerts else "running"
         ml = json.loads(value.get("ml", "null"))
-        result.append({"machine": serialize(item), "measurement": event, "alerts": alerts, "state": state, "ml": ml})
+        result.append({"machine": serialize(item), "measurement": event, "alerts": alerts, "state": state,
+                       "ml": ml, "simulation": json.loads(override) if override else None})
     return result
+
+@app.post("/api/simulation/{machine_id}", status_code=202)
+def simulation(machine_id: str, command: SimulationCommand):
+    machine = get(db.machines, machine_id)
+    if not machine["active"]:
+        raise HTTPException(409, "Activer la machine dans le catalogue avant de simuler un incident")
+    now = utcnow()
+    control = {"machine_id": machine_id, "scenario": command.scenario,
+               "requested_at": now.isoformat(), "until": (now+timedelta(seconds=command.duration_seconds)).isoformat()}
+    redis.set(f"factory:simulation:{machine_id}", json.dumps(control), ex=command.duration_seconds)
+    return control
 
 def aggregate(doc):
     count = doc["measurement_count"]
@@ -181,26 +196,38 @@ def history(machine_id: str | None = None, start: datetime | None = None, end: d
     return [aggregate(doc) for doc in reversed(list(db.aggregated_measurements.find(query).sort("window_start", -1).limit(limit)))]
 
 @app.get("/api/alerts")
-def alerts(machine_id: str | None = None, severity: str | None = None, status: str | None = None,
+def alerts(machine_id: str | None = None, severity: str | None = None, status: str | None = None, active: bool | None = None,
            start: datetime | None = None, end: datetime | None = None, limit: int = Query(200, ge=1, le=2000)):
     query = period_query(machine_id, start, end, "timestamp")
     if severity:
         query["severity"] = severity
     if status:
         query["status"] = status
-    return [serialize(doc) for doc in db.alerts.find(query).sort("timestamp", -1).limit(limit)]
+    if active is not None:
+        query["active"] = active
+    documents = list(db.alerts.find(query, {"event_ids": 0}).sort("timestamp", -1).limit(limit))
+    names = {m["_id"]: m["name"] for m in db.machines.find({"_id": {"$in": [doc["machine_id"] for doc in documents]}}, {"name": 1})}
+    return [serialize_alert(doc) | {"machine_name": names.get(doc["machine_id"], doc.get("machine_name") or doc["machine_id"])} for doc in documents]
+
+def serialize_alert(doc):
+    result = {k: v for k, v in serialize(doc).items() if k != "event_ids"}
+    result.setdefault("occurrence_count", 1)
+    result.setdefault("first_detected_at", doc["timestamp"])
+    result.setdefault("last_detected_at", doc["timestamp"])
+    return result
 
 @app.patch("/api/alerts/{item_id}/resolve")
 def resolve(item_id: str):
     get(db.alerts, item_id)
-    db.alerts.update_one({"_id": item_id, "status": "open"}, {"$set": {"status": "resolved", "resolved_at": utcnow()}})
-    return serialize(get(db.alerts, item_id))
+    db.alerts.update_one({"_id": item_id, "status": "open"}, {"$set": {"status": "resolved", "resolved_at": utcnow(), "resolution_reason": "manual"}})
+    return serialize_alert(get(db.alerts, item_id))
 
 @app.get("/api/stats")
 def stats(machine_id: str | None = None, start: datetime | None = None, end: datetime | None = None):
     query = period_query(machine_id, start, end, "window_start")
     report = list(db.aggregated_measurements.aggregate([
         {"$match": query}, {"$group": {"_id": "$machine_id", "produced": {"$sum": "$produced"},
+          "machine_name": {"$max": "$machine_name"},
           "measures": {"$sum": "$measurement_count"}, "anomalies": {"$sum": "$anomaly_count"},
           "temperature_sum": {"$sum": "$temperature_sum"}, "speed_sum": {"$sum": "$speed_sum"},
           "ml_measurements": {"$sum": "$ml_measurement_count"}, "ml_anomalies": {"$sum": "$ml_anomaly_count"},
@@ -212,7 +239,7 @@ def stats(machine_id: str | None = None, start: datetime | None = None, end: dat
             "ml_anomalies": sum(item["ml_anomalies"] for item in report),
             "threshold_anomalies_scored": sum(item["threshold_anomalies_scored"] for item in report),
             "temperature_avg": sum(item["temperature_sum"] for item in report)/total_count if total_count else None,
-            "machines": [{"machine_id": item["_id"], "produced": item["produced"],
+            "machines": [{"machine_id": item["_id"], "machine_name": item.get("machine_name"), "produced": item["produced"],
                           "measurements": item["measures"], "anomalies": item["anomalies"],
                           "speed_avg": item["speed_sum"]/item["measures"]} for item in report]}
 
@@ -233,19 +260,19 @@ def health():
 def pipeline():
     result = health()
     try:
-        counters = redis.mget("factory:metrics:produced", "factory:metrics:consumed", "factory:metrics:latency_sum")
-        produced, consumed = (int(value or 0) for value in counters[:2])
-        now = int(time.time())
-        counts = redis.mget([f"factory:rate:{i}" for i in range(now-59, now+1)])
-        groups = redis.xinfo_groups(STREAM) if redis.exists(STREAM) else []
-        group = next((g for g in groups if g["name"] == GROUP), {})
-        result.update({"produced": produced, "consumed": consumed,
-                       "latency_ms": float(counters[2] or 0)/consumed if consumed else None,
-                       "messages_per_second": sum(int(c or 0) for c in counts)/60,
-                       "stream_length": redis.xlen(STREAM), "pending": group.get("pending", 0),
-                       "lag": group.get("lag"), "dead_letter": redis.xlen("factory:dead-letter"),
-                       "heartbeats": {name: redis.get(f"factory:heartbeat:{name}") for name in ("producer", "consumer", "aggregation")},
-                       "ml_evaluation": json.loads(redis.get("factory:ml:evaluation") or "null")})
+        result.update(redis_snapshot())
     except RedisError:
         result["metrics_unavailable"] = True
+    try:
+        result["kafka"] = kafka_snapshot()
+        if "consumed" in result and result["kafka"]["committed_offsets"] is not None:
+            result["kafka_redis_difference"] = result["kafka"]["committed_offsets"]-result["consumed"]
+    except Exception:
+        result["kafka"] = None
+    try:
+        result["mongo"] = mongo_snapshot()
+        if "consumed" in result:
+            result["redis_mongo_difference"] = result["consumed"]-result["mongo"]["measurements"]
+    except PyMongoError:
+        result["mongo"] = None
     return result

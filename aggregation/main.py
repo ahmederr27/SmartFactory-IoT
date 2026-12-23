@@ -8,6 +8,7 @@ from redis.exceptions import RedisError, ResponseError
 from common.config import STREAM, GROUP, WINDOW, RETENTION, MAX_STREAM, db, redis, heartbeat
 from common.models import Measurement
 from database.seed import indexes
+from database.incidents import incident_indexes, migrate_legacy_alerts, record_incidents
 
 log = logging.getLogger("aggregation")
 CONSUMER = "aggregator-1"
@@ -20,7 +21,7 @@ def persist(event, alerts, ml=None):
     # One atomic update per event; the event IDs protect against Redis replay.
     query = {"_id": key, "event_ids": {"$ne": event_id}}
     update = {
-        "$setOnInsert": {"machine_id": event.machine_id, "window_start": window_start,
+        "$setOnInsert": {"machine_id": event.machine_id, "machine_name": event.machine_name, "window_start": window_start,
                          "window_seconds": WINDOW, "simulated": True},
         "$inc": {"temperature_sum": event.temperature, "vibration_sum": event.vibration,
                  "speed_sum": event.speed, "energy_sum": event.energy, "produced": event.produced,
@@ -37,12 +38,7 @@ def persist(event, alerts, ml=None):
     except DuplicateKeyError:
         if not db.aggregated_measurements.find_one({"_id": key, "event_ids": event_id}, {"_id": 1}):
             raise
-    for alert in alerts:
-        db.alerts.update_one({"_id": f"{event_id}:{alert['type']}"},
-                             {"$setOnInsert": alert | {"event_id": event_id, "machine_id": event.machine_id,
-                             "timestamp": event.timestamp, "status": "open", "simulated": True,
-                             "temperature": event.temperature, "vibration": event.vibration,
-                             "scenario": event.scenario}}, upsert=True)
+    record_incidents(event, alerts)
 
 def process(entries):
     for stream_id, fields in entries:
@@ -69,6 +65,8 @@ def trim():
 
 def run():
     indexes()
+    incident_indexes()
+    migrate_legacy_alerts()
     try:
         redis.xgroup_create(STREAM, GROUP, id="0-0", mkstream=True)
     except ResponseError as exc:

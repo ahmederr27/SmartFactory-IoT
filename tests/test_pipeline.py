@@ -24,11 +24,11 @@ def send(events, invalid=False):
     producer = Producer({"bootstrap.servers": KAFKA, "acks": "all", "enable.idempotence": True})
     errors = []
     for event in events:
-        producer.produce(TOPIC, key=event.machine_id, value=event.model_dump_json(),
+        producer.produce(TOPIC, key=event.machine_id, value=event.model_dump_json(), headers={"source": event.source},
                          on_delivery=lambda err, msg: errors.append(str(err)) if err else None)
         producer.poll(0)
     if invalid:
-        producer.produce(TOPIC, key="invalid-test", value=b"{invalid JSON")
+        producer.produce(TOPIC, key="invalid-test", value=b"{invalid JSON", headers={"source": "integration_test"})
     assert producer.flush(30)==0 and not errors, errors
 
 def call(method, path, body=None, expected=200):
@@ -63,8 +63,10 @@ def run():
                       "thresholds":{"temperature":80,"vibration":6,"minimum_production":12}})
         call("DELETE","/workers/"+worker["id"],expected=409)
         call("POST","/parts",{"name":"Duplicate","reference":part["reference"],"stock":0},409)
-        event = measure(db.machines.find_one({"_id":machine["id"]}), "overheat")
-        previous_dlq = redis.xlen("factory:dead-letter")
+        config = db.machines.find_one({"_id":machine["id"]})
+        event = measure(config, "overheat", source="integration_test")
+        previous_invalid = int(redis.get("factory:audit:invalid") or 0)
+        previous_duplicate = int(redis.get("factory:audit:duplicates") or 0)
         send([event,event], invalid=True)
         event_id = str(event.event_id)
         latest = wait_for(lambda: redis.hget(f"factory:latest:{machine['id']}","event"))
@@ -72,16 +74,43 @@ def run():
         assert any(json.loads(fields["event"])["event_id"]==event_id for _,fields in redis.xrevrange(STREAM,count=200))
         record=wait_for(lambda: db.aggregated_measurements.find_one({"event_ids":event_id}))
         assert record["measurement_count"]==1
-        alert=wait_for(lambda: db.alerts.find_one({"event_id":event_id,"type":"overheat"}))
+        alert=wait_for(lambda: db.alerts.find_one({"event_ids":event_id,"type":"overheat"}))
         assert alert["severity"]=="critical"
-        assert wait_for(lambda: redis.xlen("factory:dead-letter")>previous_dlq)
+        assert alert["occurrence_count"]==1
+        assert wait_for(lambda: int(redis.get("factory:audit:invalid") or 0)>previous_invalid)
+        assert wait_for(lambda: int(redis.get("factory:audit:duplicates") or 0)>previous_duplicate)
+        assert redis.xrevrange("factory:dead-letter",count=1)[0][1]["source"] == "integration_test"
         live = call("GET","/live?machine_id="+machine["id"])[0]
         assert live["measurement"]["event_id"]==event_id
         assert call("GET","/history?machine_id="+machine["id"])[0]["temperature_avg"]==event.temperature
         assert call("GET","/stats?machine_id="+machine["id"])["measurements"]==1
+        repeated = measure(config, "overheat", source="integration_test")
+        send([repeated, repeated])
+        grouped = wait_for(lambda: db.alerts.find_one({"_id": alert["_id"], "event_ids": str(repeated.event_id)}))
+        assert grouped["occurrence_count"] == 2 and grouped["status"] == "open"
+        assert grouped["first_detected_at"] <= grouped["last_detected_at"]
         assert call("PATCH","/alerts/"+alert["_id"]+"/resolve")["status"]=="resolved"
+        third = measure(config, "overheat", source="integration_test")
+        send([third])
+        acknowledged = wait_for(lambda: db.alerts.find_one({"_id": alert["_id"], "event_ids": str(third.event_id)}))
+        assert acknowledged["status"] == "resolved" and acknowledged["active"] and acknowledged["occurrence_count"] == 3
+        recovery = measure(config, "recovery", source="integration_test")
+        send([recovery])
+        assert wait_for(lambda: db.alerts.find_one({"_id": alert["_id"], "active": False}))
+        recurrent = measure(config, "overheat", source="integration_test")
+        send([recurrent])
+        new_incident = wait_for(lambda: db.alerts.find_one({"event_ids": str(recurrent.event_id), "type": "overheat"}))
+        assert new_incident["_id"] != alert["_id"] and new_incident["occurrence_count"] == 1
+        send([measure(config, "recovery", source="integration_test")])
+        assert wait_for(lambda: db.alerts.find_one({"_id": new_incident["_id"], "status": "resolved", "resolution_reason": "recovery"}))
+        print("PASS regroupement, doublon UUID, résolution manuelle persistante, reprise et récidive")
         pipeline = call("GET","/pipeline")
         assert pipeline["consumed"]>0
+        audit = pipeline["audit"]
+        assert audit["handled"] == audit["accepted"] + audit["duplicates"] + audit["invalid"]
+        assert pipeline["kafka"]["lag"] >= 0 and pipeline["mongo"]["measurements"] > 0
+        assert audit["accepted_by_source"]["integration_test"] >= 1
+        assert audit["latency_samples"] + audit["clock_skew"] == audit["accepted"]
         if os.getenv("ML_ENABLED", "true").lower() == "true":
             # A supervised threshold alert and an unsupervised prediction may disagree.
             ml = live["ml"]
@@ -91,7 +120,7 @@ def run():
             assert record["ml_anomaly_count"] == int(ml["anomaly"])
             assert pipeline["ml_evaluation"]["test_samples"] == 600
             # The held-out evaluation detects the simulated stop scenario reliably.
-            stopped = measure(db.machines.find_one({"_id": machine["id"]}), "stop")
+            stopped = measure(config, "stop", source="integration_test")
             send([stopped])
             stopped_id = str(stopped.event_id)
             def stopped_score():
@@ -101,7 +130,9 @@ def run():
                 return None
             stopped_ml = wait_for(stopped_score)
             assert stopped_ml["anomaly"] and stopped_ml["score"] > 0
-            assert wait_for(lambda: db.alerts.find_one({"event_id": stopped_id, "type": "stop"}))
+            stop_incident = wait_for(lambda: db.alerts.find_one({"event_ids": stopped_id, "type": "stop"}))
+            send([measure(config, "recovery", source="integration_test")])
+            assert wait_for(lambda: db.alerts.find_one({"_id": stop_incident["_id"], "active": False}))
             print("PASS Isolation Forest, score temps réel, agrégat ML, évaluation simulée")
         print("PASS health, CRUD, contraintes, Kafka, Redis Stream, latest, surchauffe, déduplication, DLQ, MongoDB, stats, résolution")
         print(json.dumps({"event_id":event_id,"machine_id":machine["id"],"temperature":event.temperature,"aggregate_id":record["_id"]},ensure_ascii=False))

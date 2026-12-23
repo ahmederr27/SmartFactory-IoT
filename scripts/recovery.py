@@ -13,7 +13,7 @@ if __name__=="__main__":
     args=parser.parse_args()
     if args.phase=="prepare":
         machine=db.machines.find_one({"active":True})
-        event=measure(machine,"overheat")
+        event=measure(machine,"overheat",source="recovery_test")
         path.write_text(event.model_dump_json())
         print("Événement préparé",event.event_id)
     else:
@@ -25,6 +25,6 @@ if __name__=="__main__":
         else:
             event_id=str(event.event_id)
             agg=wait_for(lambda:db.aggregated_measurements.find_one({"event_ids":event_id}))
-            alert=wait_for(lambda:db.alerts.find_one({"event_id":event_id}))
+            alert=wait_for(lambda:db.alerts.find_one({"event_ids":event_id}) or db.alert_occurrences_archive.find_one({"event_id":event_id}))
             assert agg["event_ids"].count(event_id)==1
             print("PASS reprise MongoDB et alerte",event_id,alert["_id"])

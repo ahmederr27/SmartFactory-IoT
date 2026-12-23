@@ -1,5 +1,7 @@
 # Résultats mesurés — 23 décembre 2026
 
+Les mesures de cette page correspondent à la version initiale. L'audit ultérieur, la migration des incidents, les contrôles des compteurs et les nouveaux essais figurent dans [AUDIT_FINAL.md](AUDIT_FINAL.md).
+
 ## Environnement
 
 Docker Desktop 4.102.0, moteur Linux 29.10.1, Docker Compose 5.8.1, Python 3.11.9, Node.js 24.15.0 (local), conteneur Node.js 22.14.0. Images Kafka 3.9.1, Redis 7.4.2 et MongoDB 7.0.16. 12 machines, cycle de 2 secondes, fenêtre de 60 secondes. Le port Redis hôte est 16379 suite à un conflit avec 6379.

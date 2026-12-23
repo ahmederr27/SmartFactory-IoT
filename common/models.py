@@ -7,6 +7,7 @@ class Measurement(BaseModel):
     model_config = ConfigDict(extra="forbid", allow_inf_nan=False)
     event_id: UUID
     machine_id: str = Field(min_length=1, max_length=80)
+    machine_name: str | None = Field(default=None, max_length=120)
     temperature: float = Field(ge=-30, le=300)
     speed: float = Field(ge=0, le=100000)
     parts_per_minute: float = Field(ge=0, le=100000)
@@ -16,6 +17,7 @@ class Measurement(BaseModel):
     status: Literal["running", "stopped"]
     timestamp: datetime
     scenario: Literal["normal", "overheat", "vibration", "slowdown", "stop", "recovery"]
+    source: Literal["simulator", "manual_demo", "benchmark", "integration_test", "recovery_test", "legacy_unspecified"] = "legacy_unspecified"
     simulated: Literal[True] = True
 
     @field_validator("timestamp")
@@ -29,6 +31,10 @@ class Thresholds(BaseModel):
     temperature: float = Field(default=85, ge=20, le=250)
     vibration: float = Field(default=6, gt=0, le=100)
     minimum_production: float = Field(default=12, ge=0, le=100000)
+
+class SimulationCommand(BaseModel):
+    scenario: Literal["overheat", "vibration", "stop", "recovery", "normal", "slowdown"]
+    duration_seconds: int = Field(default=30, ge=10, le=120)
 
 class Machine(BaseModel):
     name: str = Field(min_length=1, max_length=120)

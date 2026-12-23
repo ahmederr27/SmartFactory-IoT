@@ -19,4 +19,6 @@ Les distributions de l'entraînement et du test viennent du même simulateur. Ce
 
 Résultats de l'entraînement exécuté le 23 décembre 2026 : précision de 97,91 %, rappel de 70,25 % et F1 de 0,818 pour Isolation Forest. Les seuils atteignent 100 % sur les scénarios conçus pour les franchir. Les matrices de confusion, les performances par scénario et les résultats de charge figurent dans [RESULTATS_TESTS.md](../documentation/RESULTATS_TESTS.md).
 
+Le simulateur fabrique les surchauffes et vibrations au-dessus des limites métier, ainsi que les arrêts et ralentissements correspondant directement aux règles. Les seuils bénéficient donc de cette connaissance a priori. Isolation Forest ajuste ses coupures à la distribution des seuls exemples normaux avec une contamination de 3 %. Il ne connaît ni les seuils métier ni les étiquettes de scénario. Une modification concentrée sur une variable peut rester relativement peu isolée dans l'espace des cinq caractéristiques, ce que suggèrent les 39/100 surchauffes et 42/100 vibrations détectées. Les 100/100 ralentissements et arrêts déplacent davantage les variables de cadence, vitesse et consommation. L'audit conserve le modèle sauvegardé et les résultats mesurés.
+
 [Documentation Isolation Forest 1.6.1](https://scikit-learn.org/1.6/modules/generated/sklearn.ensemble.IsolationForest.html)

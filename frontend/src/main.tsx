@@ -52,6 +52,7 @@ type Live = {
   alerts: Doc[];
   state: string;
   ml?: { score: number; anomaly: boolean } | null;
+  simulation?: { scenario: string; until: string; requested_at: string } | null;
 };
 type History = Doc & {
   machine_id: string;
@@ -123,6 +124,7 @@ const short = (s: any) =>
     ? new Date(s).toLocaleTimeString("fr-FR", {
         hour: "2-digit",
         minute: "2-digit",
+        second: "2-digit",
       })
     : "";
 async function request<T>(
@@ -266,15 +268,54 @@ function Notice({
   ) : null;
 }
 const chartProps = { margin: { top: 7, right: 16, left: 0, bottom: 0 } };
-const tooltip = {
-  contentStyle: {
-    background: "#15233a",
-    border: "1px solid #334157",
-    borderRadius: 10,
-    color: "#e5edf8",
-  },
-  labelStyle: { color: "#a9bdd5" },
-};
+const historyTick = (value: string) =>
+  new Date(value).toLocaleString("fr-FR", {
+    day: "2-digit",
+    month: "2-digit",
+    hour: "2-digit",
+    minute: "2-digit",
+  });
+function ChartTooltip({
+  active,
+  payload,
+  label,
+}: {
+  active?: boolean;
+  payload?: any[];
+  label?: any;
+}) {
+  if (!active || !payload?.length) return null;
+  const point = payload[0].payload;
+  return (
+    <div className="chart-tooltip">
+      <strong>{point.timestamp ? time(point.timestamp) : label}</strong>
+      {point.machineName && <small>{point.machineName}</small>}
+      {payload.map((item) => (
+        <div key={item.dataKey} style={{ color: item.color || "#dbe5f5" }}>
+          {item.name}{" "}
+          <b>
+            {fmt(item.value, item.unit?.includes("pièce") ? 0 : 1)} {item.unit}
+          </b>
+        </div>
+      ))}
+      {point.count != null && (
+        <small>{fmt(point.count)} mesures agrégées</small>
+      )}
+      {point.measurements != null && (
+        <small>
+          {fmt(point.measurements)} mesures · {fmt(point.anomalies)} anomalies ·{" "}
+          {fmt(point.speed_avg)} tr/min
+        </small>
+      )}
+      {point.speed != null && (
+        <small>
+          {fmt(point.speed)} tr/min · {fmt(point.rate, 1)} pièces/min ·{" "}
+          {scenarios[point.scenario] || ""}
+        </small>
+      )}
+    </div>
+  );
+}
 function productionSeries(items: History[]) {
   const map = new Map<string, any>();
   for (const item of items) {
@@ -295,7 +336,6 @@ function productionSeries(items: History[]) {
     .sort((a, b) => a.timestamp.localeCompare(b.timestamp))
     .map((r) => ({
       ...r,
-      label: short(r.timestamp),
       temperature: r.count ? r.temperature / r.count : 0,
       vibration: r.count ? r.vibration / r.count : 0,
     }));
@@ -317,13 +357,26 @@ function ProductionChart({ items }: { items: History[] }) {
             strokeDasharray="4 5"
             vertical={false}
           />
-          <XAxis dataKey="label" stroke="#8da1ba" tickLine={false} />
-          <YAxis stroke="#8da1ba" tickLine={false} allowDecimals={false} />
-          <Tooltip {...tooltip} />
+          <XAxis
+            dataKey="timestamp"
+            tickFormatter={historyTick}
+            minTickGap={28}
+            stroke="#8da1ba"
+            tickLine={false}
+          />
+          <YAxis
+            stroke="#8da1ba"
+            tickLine={false}
+            allowDecimals={false}
+            unit=" p."
+            width={66}
+          />
+          <Tooltip content={<ChartTooltip />} />
           <Area
             isAnimationActive={false}
             type="monotone"
             name="Pièces produites"
+            unit="pièces"
             dataKey="production"
             stroke="#37b8ec"
             strokeWidth={2}
@@ -351,7 +404,8 @@ function AlertsTable({
             <th>Incident</th>
             <th>Machine</th>
             <th>Gravité</th>
-            <th>Date et heure locale</th>
+            <th className="occurrence-column">Occurrences</th>
+            <th>Première / dernière détection</th>
             <th>Statut</th>
             {onResolve && <th>Action</th>}
           </tr>
@@ -364,14 +418,36 @@ function AlertsTable({
                 <small>{scenarios[a.scenario] || a.scenario}</small>
               </td>
               <td>
-                <span className="mono">{a.machine_id}</span>
+                <strong>{a.machine_name || a.machine_id}</strong>
+                <small className="mono">{a.machine_id}</small>
               </td>
               <td>
                 <Badge state={a.severity} />
               </td>
-              <td>{time(a.timestamp)}</td>
+              <td>
+                <strong>{fmt(a.occurrence_count ?? 1)}</strong>
+              </td>
+              <td>
+                {time(a.first_detected_at || a.timestamp)}
+                <small>{time(a.last_detected_at || a.timestamp)}</small>
+              </td>
               <td>
                 <Badge state={a.status} />
+                {a.legacy_grouped && <small>Historique regroupé</small>}
+                {a.active && a.status === "open" && (
+                  <small>Condition active</small>
+                )}
+                {a.active && a.status === "resolved" && (
+                  <small>Condition encore présente</small>
+                )}
+                {a.resolved_at && (
+                  <small>
+                    {a.resolution_reason === "recovery"
+                      ? "Retour normal"
+                      : "Résolution"}{" "}
+                    · {time(a.resolved_at)}
+                  </small>
+                )}
               </td>
               {onResolve && (
                 <td>
@@ -524,6 +600,11 @@ function LivePage() {
   const [search, setSearch] = useState(""),
     [selected, setSelected] = useState(""),
     [points, setPoints] = useState<any[]>([]);
+  const [scenario, setScenario] = useState("overheat"),
+    [duration, setDuration] = useState(30),
+    [commandError, setCommandError] = useState(""),
+    [commandNotice, setCommandNotice] = useState(""),
+    [sending, setSending] = useState(false);
   const current = data.find(
     (x) => x.machine.id === (selected || data[0]?.machine.id),
   );
@@ -540,22 +621,126 @@ function LivePage() {
               ...old,
               {
                 id: event.event_id,
-                label: short(event.timestamp),
+                timestamp: event.timestamp,
+                machineName: current?.machine.name,
                 temperature: event.temperature,
                 vibration: event.vibration,
                 speed: event.speed,
+                rate: event.parts_per_minute,
+                scenario: event.scenario,
               },
             ].slice(-30),
       );
   }, [event?.event_id]);
+  async function triggerSimulation() {
+    if (!current?.machine.active) return;
+    setSending(true);
+    setCommandError("");
+    setCommandNotice("");
+    try {
+      const result = await request<any>(
+        "/simulation/" + encodeURIComponent(current.machine.id),
+        "POST",
+        { scenario, duration_seconds: duration },
+      );
+      setCommandNotice(
+        "Commande reçue pour " +
+          current.machine.name +
+          " jusqu’à " +
+          short(result.until) +
+          ". Attente des prochaines mesures Kafka.",
+      );
+    } catch (error) {
+      setCommandError((error as Error).message);
+    } finally {
+      setSending(false);
+    }
+  }
   return (
     <>
       <Notice error={error} loading={loading} />
       <Panel
-        title="Courbes en direct"
+        title="Pilotage de la simulation"
+        desc="La commande est lue par le simulateur, puis les mesures sont envoyées à Kafka."
+      >
+        <div className="simulation-controls">
+          <label>
+            Machine à piloter
+            <select
+              aria-label="Machine à piloter"
+              value={selected || data[0]?.machine.id || ""}
+              onChange={(e) => setSelected(e.target.value)}
+            >
+              {data.map((x) => (
+                <option key={x.machine.id} value={x.machine.id}>
+                  {x.machine.name}
+                  {x.machine.active ? "" : " (désactivée)"}
+                </option>
+              ))}
+            </select>
+          </label>
+          <label>
+            Scénario
+            <select
+              aria-label="Scénario de simulation"
+              value={scenario}
+              onChange={(e) => setScenario(e.target.value)}
+            >
+              <option value="overheat">Surchauffe</option>
+              <option value="vibration">Vibration anormale</option>
+              <option value="stop">Arrêt machine</option>
+              <option value="recovery">Retour à la normale</option>
+              <option value="slowdown">Baisse de production</option>
+            </select>
+          </label>
+          <label>
+            Durée (secondes)
+            <select
+              aria-label="Durée (secondes)"
+              value={duration}
+              onChange={(e) => setDuration(Number(e.target.value))}
+            >
+              <option value={10}>10 s</option>
+              <option value={30}>30 s</option>
+              <option value={60}>60 s</option>
+              <option value={120}>120 s</option>
+            </select>
+          </label>
+          <button
+            className="button primary"
+            disabled={sending || !current?.machine.active}
+            onClick={triggerSimulation}
+          >
+            {sending ? "Envoi…" : "Déclencher"}
+          </button>
+        </div>
+        <Notice error={commandError} />
+        {commandNotice && (
+          <p className="simulation-feedback" role="status">
+            {commandNotice}
+          </p>
+        )}
+        <p className="metric-detail">
+          {current?.simulation
+            ? "Commande active · " +
+              scenarios[current.simulation.scenario] +
+              " jusqu’à " +
+              short(current.simulation.until)
+            : "Mode automatique"}{" "}
+          · Dernière mesure reçue{" "}
+          {event
+            ? scenarios[event.scenario] + " à " + short(event.timestamp)
+            : "—"}
+        </p>
+      </Panel>
+      <Panel
+        title={
+          "Courbes en direct" + (current ? " · " + current.machine.name : "")
+        }
         desc="Dernières 30 mesures reçues pendant cette session"
         action={
           <select
+            aria-label="Machine du graphique"
             value={selected || data[0]?.machine.id || ""}
             onChange={(e) => setSelected(e.target.value)}
           >
@@ -571,17 +756,29 @@ function LivePage() {
           <ResponsiveContainer>
             <LineChart data={points} {...chartProps}>
               <CartesianGrid stroke="#27354a" strokeDasharray="4 5" />
-              <XAxis dataKey="label" stroke="#8da1ba" />
-              <YAxis yAxisId="temp" stroke="#f8ae60" />
-              <YAxis yAxisId="vib" orientation="right" stroke="#36d5ac" />
-              <Tooltip {...tooltip} />
+              <XAxis
+                dataKey="timestamp"
+                tickFormatter={short}
+                minTickGap={24}
+                stroke="#8da1ba"
+              />
+              <YAxis yAxisId="temp" stroke="#f8ae60" unit=" °C" width={62} />
+              <YAxis
+                yAxisId="vib"
+                orientation="right"
+                stroke="#36d5ac"
+                unit=" mm/s"
+                width={75}
+              />
+              <Tooltip content={<ChartTooltip />} />
               <Legend />
               <Line
                 isAnimationActive={false}
                 yAxisId="temp"
                 type="monotone"
                 dataKey="temperature"
-                name="Température °C"
+                name="Température"
+                unit="°C"
                 stroke="#f8ae60"
                 dot={false}
               />
@@ -590,7 +787,8 @@ function LivePage() {
                 yAxisId="vib"
                 type="monotone"
                 dataKey="vibration"
-                name="Vibration mm/s"
+                name="Vibration"
+                unit="mm/s"
                 stroke="#36d5ac"
                 dot={false}
               />
@@ -621,6 +819,7 @@ function LivePage() {
             .map((x) => (
               <button
                 key={x.machine.id}
+                data-event-id={x.measurement?.event_id || ""}
                 className={
                   "machine-card " +
                   (x.machine.id === current?.machine.id ? "selected" : "")
@@ -663,10 +862,18 @@ function LivePage() {
                   </span>
                   <span>
                     {x.alerts.map((a) => a.message).join(" · ") ||
-                      short(x.measurement?.timestamp) ||
-                      "En attente"}
+                      "Aucune alerte"}
                   </span>
                 </div>
+                <small className="machine-timestamp">
+                  Dernière mesure ·{" "}
+                  {short(x.measurement?.timestamp) || "En attente"}
+                </small>
+                {x.measurement?.source === "manual_demo" && (
+                  <div className="machine-foot">
+                    Simulation manuelle · {scenarios[x.measurement.scenario]}
+                  </div>
+                )}
                 {x.ml && (
                   <div className="machine-foot">
                     <span>Isolation Forest · {fmt(x.ml.score, 3)}</span>
@@ -1136,27 +1343,49 @@ function HistoryPage() {
           <ProductionChart items={hist.data} />
         </Panel>
         <Panel title="Performance par machine">
-          <div className="chart">
+          <div
+            className="chart"
+            style={{
+              height: Math.min(
+                620,
+                Math.max(260, (stats.data?.machines?.length || 0) * 30 + 40),
+              ),
+            }}
+          >
             <ResponsiveContainer>
               <BarChart
-                data={(stats.data?.machines || []).map((m: any) => ({
-                  ...m,
-                  name:
-                    machines.data.find((x) => x.id === m.machine_id)?.name ||
-                    m.machine_id,
-                }))}
+                layout="vertical"
+                data={[...(stats.data?.machines || [])]
+                  .sort((a, b) => b.produced - a.produced)
+                  .map((m: any) => ({
+                    ...m,
+                    name:
+                      machines.data.find((x) => x.id === m.machine_id)?.name ||
+                      m.machine_name ||
+                      m.machine_id,
+                  }))}
                 {...chartProps}
               >
-                <CartesianGrid stroke="#27354a" vertical={false} />
-                <XAxis dataKey="name" hide />
-                <YAxis stroke="#8da1ba" />
-                <Tooltip {...tooltip} />
+                <CartesianGrid stroke="#27354a" horizontal={false} />
+                <XAxis type="number" stroke="#8da1ba" unit=" p." />
+                <YAxis
+                  type="category"
+                  dataKey="name"
+                  width={118}
+                  stroke="#8da1ba"
+                  tick={{ fontSize: 11 }}
+                  tickFormatter={(name: string) =>
+                    name.length > 18 ? name.slice(0, 17) + "…" : name
+                  }
+                />
+                <Tooltip content={<ChartTooltip />} />
                 <Bar
                   isAnimationActive={false}
                   dataKey="produced"
-                  name="Pièces"
+                  name="Production"
+                  unit="pièces"
                   fill="#32c6a0"
-                  radius={[5, 5, 0, 0]}
+                  radius={[0, 5, 5, 0]}
                 />
               </BarChart>
             </ResponsiveContainer>
@@ -1172,16 +1401,28 @@ function HistoryPage() {
             <ResponsiveContainer>
               <LineChart data={productionSeries(hist.data)} {...chartProps}>
                 <CartesianGrid stroke="#27354a" strokeDasharray="4 5" />
-                <XAxis dataKey="label" stroke="#8da1ba" />
-                <YAxis yAxisId="temp" stroke="#f8ae60" />
-                <YAxis yAxisId="vib" orientation="right" stroke="#36d5ac" />
-                <Tooltip {...tooltip} />
+                <XAxis
+                  dataKey="timestamp"
+                  tickFormatter={historyTick}
+                  minTickGap={28}
+                  stroke="#8da1ba"
+                />
+                <YAxis yAxisId="temp" stroke="#f8ae60" unit=" °C" width={62} />
+                <YAxis
+                  yAxisId="vib"
+                  orientation="right"
+                  stroke="#36d5ac"
+                  unit=" mm/s"
+                  width={75}
+                />
+                <Tooltip content={<ChartTooltip />} />
                 <Legend />
                 <Line
                   yAxisId="temp"
                   type="monotone"
                   dataKey="temperature"
-                  name="Température °C"
+                  name="Température"
+                  unit="°C"
                   stroke="#f8ae60"
                   dot={false}
                   isAnimationActive={false}
@@ -1190,7 +1431,8 @@ function HistoryPage() {
                   yAxisId="vib"
                   type="monotone"
                   dataKey="vibration"
-                  name="Vibration mm/s"
+                  name="Vibration"
+                  unit="mm/s"
                   stroke="#36d5ac"
                   dot={false}
                   isAnimationActive={false}
@@ -1239,8 +1481,8 @@ function HistoryPage() {
                 <th>Fenêtre</th>
                 <th>Machine</th>
                 <th>Temp. moy. / min. / max.</th>
-                <th>Vib. moy. / max.</th>
-                <th>Vitesse moy.</th>
+                <th>Vib. moy. / max. (mm/s)</th>
+                <th>Vitesse moy. (tr/min)</th>
                 <th>Pièces</th>
                 <th>Mesures</th>
                 <th>Anomalies</th>
@@ -1250,7 +1492,14 @@ function HistoryPage() {
               {[...hist.data].reverse().map((h) => (
                 <tr key={h.id}>
                   <td>{time(h.window_start)}</td>
-                  <td>{h.machine_id}</td>
+                  <td>
+                    <strong>
+                      {machines.data.find((m) => m.id === h.machine_id)?.name ||
+                        h.machine_name ||
+                        h.machine_id}
+                    </strong>
+                    <small className="mono">{h.machine_id}</small>
+                  </td>
                   <td>
                     {fmt(h.temperature_avg, 1)} / {fmt(h.temperature_min, 1)} /{" "}
                     {fmt(h.temperature_max, 1)} °C
@@ -1276,12 +1525,14 @@ function AlertsPage() {
   const [status, setStatus] = useState(""),
     [severity, setSeverity] = useState(""),
     [machine, setMachine] = useState(""),
-    [failure, setFailure] = useState("");
+    [failure, setFailure] = useState(""),
+    [condition, setCondition] = useState("");
   const machines = useData<Doc[]>("/machines", []);
   const q = new URLSearchParams({ limit: "500" });
   if (status) q.set("status", status);
   if (severity) q.set("severity", severity);
   if (machine) q.set("machine_id", machine);
+  if (condition) q.set("active", condition);
   const alerts = useData<Doc[]>("/alerts?" + q, [], 3000);
   async function resolve(id: string) {
     try {
@@ -1296,6 +1547,17 @@ function AlertsPage() {
     <>
       <Notice error={alerts.error || failure} />
       <div className="filters">
+        <label>
+          Condition
+          <select
+            value={condition}
+            onChange={(e) => setCondition(e.target.value)}
+          >
+            <option value="">Toutes</option>
+            <option value="true">Incidents actifs</option>
+            <option value="false">Clôturés / historiques</option>
+          </select>
+        </label>
         <label>
           Gravité
           <select
@@ -1327,7 +1589,10 @@ function AlertsPage() {
           </select>
         </label>
       </div>
-      <Panel title="Journal des incidents" desc="Dernières 24 heures">
+      <Panel
+        title="Journal des incidents"
+        desc="Dernières 24 heures · une ligne par épisode et type d’anomalie"
+      >
         <AlertsTable alerts={alerts.data} onResolve={resolve} />
       </Panel>
     </>
@@ -1382,15 +1647,182 @@ function Pipeline() {
           value={fmt(p?.messages_per_second, 2)}
           unit="msg/s"
           icon={Activity}
+          detail="60 secondes complètes · entrées uniques"
         />
         <Metric
-          label="Latence moyenne"
-          value={fmt(p?.latency_ms, 1)}
+          label="Latence Redis · 60 s"
+          value={fmt(p?.latency_recent_ms, 1)}
           unit="ms"
           icon={Clock}
           tone="orange"
+          detail={
+            fmt(p?.latency_recent_samples) + " mesures · génération → Redis"
+          }
         />
       </div>
+      <Panel
+        title="Cohérence des compteurs"
+        desc="Positions Kafka, mesures Redis et agrégats MongoDB lus au même rafraîchissement."
+      >
+        <div className="metrics secondary">
+          <Metric
+            label="Offsets de fin Kafka"
+            value={fmt(p?.kafka?.end_offsets)}
+            icon={Radio}
+            detail="Positions des 3 partitions"
+          />
+          <Metric
+            label="Offsets confirmés Kafka"
+            value={fmt(p?.kafka?.committed_offsets)}
+            icon={Activity}
+            detail={"Retard : " + fmt(p?.kafka?.lag)}
+          />
+          <Metric
+            label="Mesures agrégées MongoDB"
+            value={fmt(p?.mongo?.measurements)}
+            icon={Database}
+            detail={fmt(p?.mongo?.windows) + " fenêtres"}
+          />
+          <Metric
+            label="Écart Redis − MongoDB"
+            value={fmt(p?.redis_mongo_difference)}
+            icon={Clock}
+            detail="Instantané, peut varier pendant une écriture"
+          />
+        </div>
+        <p className="metric-detail">
+          Le compteur du simulateur couvre les livraisons qu’il confirme. Redis
+          compte aussi les événements des tests, du banc de charge et des
+          injections manuelles. Les offsets Kafka incluent les doublons et les
+          messages invalides. Écart instantané Kafka confirmé − Redis accepté :{" "}
+          {fmt(p?.kafka_redis_difference)}.
+        </p>
+        <p className="metric-detail">
+          MongoDB : {fmt(p?.mongo?.incidents)} incidents représentant{" "}
+          {fmt(p?.mongo?.occurrences)} occurrences · {fmt(p?.mongo?.active)}{" "}
+          conditions actives · {fmt(p?.mongo?.legacy_archived)} anciennes
+          alertes archivées.
+        </p>
+        <div className="table-wrap audit-table">
+          <table>
+            <thead>
+              <tr>
+                <th>Partition</th>
+                <th>Début retenu</th>
+                <th>Fin</th>
+                <th>Confirmé</th>
+                <th>Retard</th>
+              </tr>
+            </thead>
+            <tbody>
+              {(p?.kafka?.partitions || []).map((row: any) => (
+                <tr key={row.partition}>
+                  <td>{row.partition}</td>
+                  <td>{fmt(row.low)}</td>
+                  <td>{fmt(row.end)}</td>
+                  <td>{fmt(row.committed)}</td>
+                  <td>{fmt(row.lag)}</td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
+      </Panel>
+      <Panel
+        title="Origine et traitement des messages"
+        desc={
+          p?.audit?.started_at
+            ? "Traçabilité depuis le " + time(p.audit.started_at)
+            : "En attente du premier événement audité"
+        }
+      >
+        <div className="metrics secondary">
+          <Metric
+            label="Acceptés depuis l’audit"
+            value={fmt(p?.audit?.accepted)}
+            icon={Activity}
+            tone="green"
+          />
+          <Metric
+            label="Doublons écartés"
+            value={fmt(p?.audit?.duplicates)}
+            icon={Database}
+          />
+          <Metric
+            label="Invalides détectés"
+            value={fmt(p?.audit?.invalid)}
+            icon={AlertTriangle}
+            tone="orange"
+          />
+          <Metric
+            label="Messages traités"
+            value={fmt(p?.audit?.handled)}
+            icon={Radio}
+            detail="Acceptés + doublons + invalides"
+          />
+        </div>
+        <div className="audit-source-list">
+          {Object.entries({
+            simulator: "Simulateur de fond / CLI",
+            manual_demo: "Pilotage manuel",
+            benchmark: "Tests de charge",
+            integration_test: "Tests d’intégration",
+            recovery_test: "Tests de reprise",
+            legacy_unspecified: "Source ancienne non renseignée",
+          }).map(([key, label]) => (
+            <div key={key}>
+              <span>{label}</span>
+              <strong>{fmt(p?.audit?.accepted_by_source?.[key] ?? 0)}</strong>
+            </div>
+          ))}
+          <div>
+            <span>Acceptés avant l’instrumentation</span>
+            <strong>{fmt(p?.audit?.historical_accepted)}</strong>
+          </div>
+        </div>
+        <p className="metric-detail">
+          Latence depuis l’audit {fmt(p?.latency_ms, 1)} ms (
+          {fmt(p?.audit?.latency_samples)} mesures). Les{" "}
+          {fmt(p?.audit?.clock_skew)} horodatages incohérents éventuels sont
+          exclus des moyennes.
+        </p>
+        <div className="table-wrap audit-table">
+          <table>
+            <thead>
+              <tr>
+                <th>Diagnostic récent</th>
+                <th>Partition / offset</th>
+                <th>Origine</th>
+                <th>Contenu</th>
+              </tr>
+            </thead>
+            <tbody>
+              {(p?.diagnostics || []).map((d: any) => (
+                <tr key={d.id}>
+                  <td>
+                    {time(d.received_at)}
+                    <small title={d.error}>{d.error?.split("\n")[0]}</small>
+                  </td>
+                  <td>
+                    {d.partition} / {d.offset}
+                  </td>
+                  <td>
+                    {d.source === "integration_test"
+                      ? "Test d’intégration"
+                      : d.matches_test_payload
+                        ? "Format du test historique"
+                        : d.source}
+                  </td>
+                  <td>
+                    <code>{d.payload}</code>
+                  </td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+          <Notice empty={!p?.diagnostics?.length} />
+        </div>
+      </Panel>
       <Panel
         title="Chaîne de traitement"
         desc="Heartbeat des processus et état du flux"
@@ -1477,6 +1909,13 @@ function Pipeline() {
           <p className="metric-detail">
             {fmt(p.ml_evaluation.training_samples)} mesures normales
             d’entraînement · {fmt(p.ml_evaluation.test_samples)} mesures de test
+          </p>
+          <p className="metric-detail">
+            Les scénarios anormaux du simulateur sont construits pour franchir
+            les seuils configurés. Isolation Forest apprend la normalité sans
+            étiquette et peut manquer des surchauffes ou des vibrations. Les
+            deux méthodes sont évaluées sur les mêmes 600 mesures simulées, avec
+            des résultats conservés tels que mesurés.
           </p>
         </Panel>
       )}

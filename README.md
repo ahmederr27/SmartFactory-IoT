@@ -71,12 +71,14 @@ docker compose exec producer python -m producer.main --scenario recovery --cycle
 
 Scénarios disponibles : `normal`, `overheat`, `vibration`, `slowdown`, `stop`, `recovery`, `auto` (cycle varié). Le producteur de fond continue en parallèle. Le journal d'alertes conserve les incidents, même après récupération.
 
+Pour une démonstration interactive, ouvrir **Temps réel → Pilotage de la simulation**, choisir une machine, un scénario et une durée, puis cliquer sur Déclencher. Le producteur de fond lit la commande temporaire et publie les mesures sur Kafka. Le retour à la normale peut être déclenché avec le même panneau ; à l'expiration, le scénario par défaut reprend.
+
 ## Fonctionnalités
 
 - Dashboard général, surveillance des mesures en temps réel, graphiques et état des machines.
 - CRUD des machines, ouvriers et pièces, affectations et seuils d'alerte.
 - Historique des agrégats, statistiques et comparaison des performances.
-- Alertes par seuil et résolution via le journal d'incidents.
+- Alertes par seuil regroupées en incidents (occurrences, première et dernière détection, résolution manuelle ou retour à la normale).
 - Supervision des services, débit moyen récent, latence, backlog et heartbeats.
 - Isolation Forest expérimental, score par mesure et comparaison aux seuils sur un jeu simulé.
 
@@ -109,7 +111,7 @@ node tests/browser.mjs
 cd ..
 ```
 
-Le test navigateur prend de véritables captures du tableau de bord, du temps réel et de l'évaluation ML (si activée) dans `captures/` et vérifie notamment le rafraîchissement des données, la navigation, le CRUD ouvrier et la largeur mobile.
+Le test navigateur prend de véritables captures dans `captures/`. Il vérifie les huit pages à 100 % sur plusieurs largeurs, le pilotage des scénarios à travers le pipeline, l'actualisation des mesures et le CRUD ouvrier.
 
 ## Documentation académique
 
@@ -117,5 +119,6 @@ Le test navigateur prend de véritables captures du tableau de bord, du temps r�
 - [Architecture et modélisation](documentation/ARCHITECTURE.md)
 - [Résultats des tests](documentation/RESULTATS_TESTS.md)
 - [Guide des captures](documentation/GUIDE_CAPTURES.md)
+- [Audit final et mesures de contrôle](documentation/AUDIT_FINAL.md)
 
 Ce prototype est prévu pour une démonstration locale. Les ports Docker sont exposés uniquement sur localhost et les données ne représentent aucun équipement réel.

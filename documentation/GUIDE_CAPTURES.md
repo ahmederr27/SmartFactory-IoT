@@ -25,6 +25,9 @@ Effectuer les captures après le démarrage effectif. Enregistrer les fichiers d
 | 19-tests.png | docker compose exec backend python -m tests.test_pipeline | Validation du pipeline réel, des API et de la déduplication |
 | 20-charge.png | docker compose exec backend python -m scripts.benchmark --counts 50 200 500 | Mesures progressives de débit et de latence |
 | 21-ml.png | Ouvrir http://localhost:5173/#pipeline et descendre jusqu'à Évaluation Isolation Forest | Évaluation synthétique comparée aux seuils |
+| audit-live.png | Temps réel → Pilotage de la simulation, sélectionner une machine et déclencher une surchauffe | Commande temporaire et mesures Kafka reçues |
+| audit-alerts.png | Ouvrir le journal, choisir la machine et consulter le nombre d'occurrences | Incidents regroupés, première et dernière détection, statut |
+| audit-pipeline.png | Ouvrir Pipeline Big Data et consulter Cohérence des compteurs | Offsets Kafka, mesures Redis et MongoDB, sources et diagnostics |
 
 Pour déclencher une surchauffe contrôlée :
 
