@@ -39,4 +39,3 @@ def seed():
 if __name__ == "__main__":
     seed()
     print("Catalogue de démonstration et index initialisés.")
-

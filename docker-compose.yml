@@ -16,6 +16,10 @@ x-python: &python
     SCENARIO: ${SCENARIO:-auto}
     REDIS_RETENTION_SECONDS: ${REDIS_RETENTION_SECONDS:-3600}
     REDIS_MAX_STREAM_LENGTH: ${REDIS_MAX_STREAM_LENGTH:-200000}
+    ML_ENABLED: ${ML_ENABLED:-true}
+    ML_MODEL_PATH: /models/isolation_forest.joblib
+    OPENBLAS_NUM_THREADS: 1
+    OMP_NUM_THREADS: 1
   depends_on:
     kafka:
       condition: service_healthy
@@ -87,6 +91,8 @@ services:
   consumer:
     <<: *python
     command: ["python", "-m", "consumer.main"]
+    volumes:
+      - ml_data:/models
   aggregation:
     <<: *python
     command: ["python", "-m", "aggregation.main"]
@@ -101,6 +107,7 @@ services:
       timeout: 8s
       retries: 12
   frontend:
+    image: smartfactory-iot-frontend:1.0.0
     build: ./frontend
     restart: unless-stopped
     ports:
@@ -108,9 +115,14 @@ services:
     depends_on:
       backend:
         condition: service_started
+    healthcheck:
+      test: ["CMD-SHELL", "wget -q -O /dev/null http://127.0.0.1/ || exit 1"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
 
 volumes:
   kafka_data:
   redis_data:
   mongo_data:
-
+  ml_data:

@@ -65,4 +65,3 @@ def detect(event, thresholds):
     elif event.parts_per_minute < thresholds.minimum_production:
         alerts.append(("slowdown", "warning", "Baisse de production"))
     return [{"type": kind, "severity": severity, "message": message} for kind, severity, message in alerts]
-

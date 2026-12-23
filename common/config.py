@@ -29,4 +29,3 @@ def utcnow():
 
 def heartbeat(service):
     redis.set(f"factory:heartbeat:{service}", utcnow().isoformat(), ex=60)
-

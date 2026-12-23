@@ -12,7 +12,7 @@ from database.seed import indexes
 log = logging.getLogger("aggregation")
 CONSUMER = "aggregator-1"
 
-def persist(event, alerts):
+def persist(event, alerts, ml=None):
     epoch = int(event.timestamp.timestamp()) // WINDOW * WINDOW
     window_start = datetime.fromtimestamp(epoch, timezone.utc)
     key = f"{event.machine_id}:{WINDOW}:{epoch}"
@@ -29,6 +29,9 @@ def persist(event, alerts):
         "$max": {"temperature_max": event.temperature, "vibration_max": event.vibration},
         "$addToSet": {"event_ids": event_id}
     }
+    if ml is not None:
+        update["$inc"].update({"ml_measurement_count": 1, "ml_anomaly_count": int(ml["anomaly"]),
+                               "ml_score_sum": ml["score"], "threshold_anomalies_scored": int(bool(alerts))})
     try:
         db.aggregated_measurements.update_one(query, update, upsert=True)
     except DuplicateKeyError:
@@ -44,7 +47,7 @@ def persist(event, alerts):
 def process(entries):
     for stream_id, fields in entries:
         event = Measurement.model_validate_json(fields["event"])
-        persist(event, json.loads(fields["alerts"]))
+        persist(event, json.loads(fields["alerts"]), json.loads(fields.get("ml", "null")))
         # Ack only after both aggregate and alert writes succeed.
         redis.xack(STREAM, GROUP, stream_id)
 
@@ -89,4 +92,3 @@ def run():
 
 if __name__ == "__main__":
     run()
-

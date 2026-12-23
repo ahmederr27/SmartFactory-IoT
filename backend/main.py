@@ -150,14 +150,17 @@ def live(machine_id: str | None = None):
         alerts = json.loads(value["alerts"]) if value else []
         stale = event is None or (utcnow()-datetime.fromisoformat(event["timestamp"])).total_seconds() > max(10, INTERVAL*5)
         state = "inactive" if not item["active"] else "offline" if stale else "stopped" if event["status"] == "stopped" else "alert" if alerts else "running"
-        result.append({"machine": serialize(item), "measurement": event, "alerts": alerts, "state": state})
+        ml = json.loads(value.get("ml", "null"))
+        result.append({"machine": serialize(item), "measurement": event, "alerts": alerts, "state": state, "ml": ml})
     return result
 
 def aggregate(doc):
     count = doc["measurement_count"]
-    return {k: v for k, v in serialize(doc).items() if k not in ("event_ids", "temperature_sum", "vibration_sum", "speed_sum", "energy_sum")} | {
+    ml_count = doc.get("ml_measurement_count", 0)
+    return {k: v for k, v in serialize(doc).items() if k not in ("event_ids", "temperature_sum", "vibration_sum", "speed_sum", "energy_sum", "ml_score_sum")} | {
         "temperature_avg": doc["temperature_sum"]/count, "vibration_avg": doc["vibration_sum"]/count,
-        "speed_avg": doc["speed_sum"]/count, "energy_avg": doc["energy_sum"]/count}
+        "speed_avg": doc["speed_sum"]/count, "energy_avg": doc["energy_sum"]/count,
+        "ml_score_avg": doc.get("ml_score_sum", 0)/ml_count if ml_count else None}
 
 def period_query(machine_id, start, end, field):
     if start and start.tzinfo is None:
@@ -199,10 +202,15 @@ def stats(machine_id: str | None = None, start: datetime | None = None, end: dat
     report = list(db.aggregated_measurements.aggregate([
         {"$match": query}, {"$group": {"_id": "$machine_id", "produced": {"$sum": "$produced"},
           "measures": {"$sum": "$measurement_count"}, "anomalies": {"$sum": "$anomaly_count"},
-          "temperature_sum": {"$sum": "$temperature_sum"}, "speed_sum": {"$sum": "$speed_sum"}}}]))
+          "temperature_sum": {"$sum": "$temperature_sum"}, "speed_sum": {"$sum": "$speed_sum"},
+          "ml_measurements": {"$sum": "$ml_measurement_count"}, "ml_anomalies": {"$sum": "$ml_anomaly_count"},
+          "threshold_anomalies_scored": {"$sum": "$threshold_anomalies_scored"}}}]))
     total_count = sum(item["measures"] for item in report)
     return {"produced": sum(item["produced"] for item in report),
             "measurements": total_count, "anomalies": sum(item["anomalies"] for item in report),
+            "ml_measurements": sum(item["ml_measurements"] for item in report),
+            "ml_anomalies": sum(item["ml_anomalies"] for item in report),
+            "threshold_anomalies_scored": sum(item["threshold_anomalies_scored"] for item in report),
             "temperature_avg": sum(item["temperature_sum"] for item in report)/total_count if total_count else None,
             "machines": [{"machine_id": item["_id"], "produced": item["produced"],
                           "measurements": item["measures"], "anomalies": item["anomalies"],
@@ -236,8 +244,8 @@ def pipeline():
                        "messages_per_second": sum(int(c or 0) for c in counts)/60,
                        "stream_length": redis.xlen(STREAM), "pending": group.get("pending", 0),
                        "lag": group.get("lag"), "dead_letter": redis.xlen("factory:dead-letter"),
-                       "heartbeats": {name: redis.get(f"factory:heartbeat:{name}") for name in ("producer", "consumer", "aggregation")}})
+                       "heartbeats": {name: redis.get(f"factory:heartbeat:{name}") for name in ("producer", "consumer", "aggregation")},
+                       "ml_evaluation": json.loads(redis.get("factory:ml:evaluation") or "null")})
     except RedisError:
         result["metrics_unavailable"] = True
     return result
-

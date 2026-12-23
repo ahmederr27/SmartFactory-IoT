@@ -106,4 +106,3 @@ if __name__ == "__main__":
     if args.interval <= 0 or (args.cycles is not None and args.cycles <= 0):
         parser.error("Intervalle et cycles positifs requis")
     run(args.scenario, args.cycles, args.interval, args.machine)
-

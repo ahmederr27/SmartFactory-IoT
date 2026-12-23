@@ -9,6 +9,6 @@ COPY consumer consumer
 COPY aggregation aggregation
 COPY backend backend
 COPY database database
+COPY machine_learning machine_learning
 COPY scripts scripts
 COPY tests tests
-
