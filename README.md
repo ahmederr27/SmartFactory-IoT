@@ -75,6 +75,16 @@ To remove project containers while retaining their data volumes, run `docker com
 
 ## Demonstration and validation
 
+From the dashboard, open **Temps réel**, select a machine, and dispatch an overheat scenario. Open **Alertes** to follow the incident, then dispatch recovery and check the period in **Historique**. The **Pipeline** view shows the Kafka, Redis and MongoDB counters.
+
+For a quick startup check, run the following from PowerShell after Compose reports the services as healthy.
+
+```powershell
+Invoke-RestMethod http://localhost:8000/api/health
+```
+
+The health response reports Kafka, Redis and MongoDB connectivity. The full Compose integration test below exercises state changes. Use an isolated demonstration instance when validating changes.
+
 Use the real-time dashboard's simulation controls, or trigger a scenario from the CLI:
 
 ```powershell
@@ -101,7 +111,7 @@ The browser test requires Node.js and Microsoft Edge:
 
 ```powershell
 cd frontend
-npm ci
+npm.cmd ci
 node tests/browser.mjs
 cd ..
 ```
@@ -133,3 +143,5 @@ The integration test covered duplicate handling, malformed input, alert correlat
 - [ML protocol](machine_learning/README.md)
 
 All telemetry and equipment records are simulated. The anomaly-detection experiment has been evaluated on synthetic data and requires further evaluation before use on real equipment.
+
+For the documentation review, Compose configuration and the six deterministic simulation scenarios were checked. The integration and browser results in the linked reports are from the original project runs.
